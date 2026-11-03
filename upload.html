@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>檔案上傳器 - Hermes File Upload</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; display: flex; align-items: center; justify-content: center; }
+  .container { width: 100%; max-width: 520px; padding: 20px; }
+  .card { background: #1e293b; border-radius: 16px; padding: 32px; box-shadow: 0 4px 24px rgba(0,0,0,0.3); }
+  h1 { font-size: 22px; margin-bottom: 8px; color: #f1f5f9; }
+  .subtitle { color: #94a3b8; font-size: 14px; margin-bottom: 24px; }
+  .drop-zone { border: 2px dashed #475569; border-radius: 12px; padding: 40px 20px; text-align: center; cursor: pointer; transition: all 0.2s; margin-bottom: 16px; }
+  .drop-zone:hover, .drop-zone.dragover { border-color: #3b82f6; background: #1e3a5f; }
+  .drop-zone p { color: #94a3b8; font-size: 14px; }
+  .drop-zone .icon { font-size: 40px; margin-bottom: 8px; }
+  input[type=file] { display: none; }
+  .btn { width: 100%; padding: 12px; border: none; border-radius: 8px; background: #3b82f6; color: white; font-size: 16px; font-weight: 600; cursor: pointer; transition: background 0.2s; }
+  .btn:hover { background: #2563eb; }
+  .btn:disabled { background: #475569; cursor: not-allowed; }
+  .progress { margin-top: 16px; display: none; }
+  .progress-bar { height: 6px; background: #334155; border-radius: 3px; overflow: hidden; }
+  .progress-fill { height: 100%; background: #3b82f6; width: 0%; transition: width 0.3s; }
+  .status { margin-top: 8px; font-size: 13px; color: #94a3b8; text-align: center; }
+  .result { margin-top: 20px; display: none; }
+  .result-box { background: #0f172a; border-radius: 8px; padding: 16px; }
+  .result-label { font-size: 12px; color: #94a3b8; margin-bottom: 8px; }
+  .result-link { word-break: break-all; color: #60a5fa; font-size: 14px; }
+  .result-link a { color: #60a5fa; text-decoration: none; }
+  .result-link a:hover { text-decoration: underline; }
+  .copy-btn { margin-top: 8px; padding: 6px 12px; background: #334155; border: none; border-radius: 6px; color: #e2e8f0; cursor: pointer; font-size: 12px; }
+  .copy-btn:hover { background: #475569; }
+  .error { color: #f87171; margin-top: 12px; font-size: 14px; display: none; }
+  .file-info { margin-top: 12px; font-size: 13px; color: #94a3b8; display: none; }
+  .max-size { font-size: 12px; color: #64748b; margin-top: 8px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="card">
+    <h1>📤 檔案上傳器</h1>
+    <p class="subtitle">上傳檔案，獲取公開下載連結</p>
+    
+    <div class="drop-zone" id="dropZone">
+      <div class="icon">📁</div>
+      <p>點擊選擇檔案，或拖放檔案到此處</p>
+    </div>
+    <input type="file" id="fileInput">
+    
+    <div class="file-info" id="fileInfo"></div>
+    
+    <button class="btn" id="uploadBtn" disabled>上傳</button>
+    <p class="max-size">最大檔案大小: 2GB</p>
+    
+    <div class="progress" id="progress">
+      <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+      <div class="status" id="status">上傳中...</div>
+    </div>
+    
+    <div class="error" id="error"></div>
+    
+    <div class="result" id="result">
+      <div class="result-box">
+        <div class="result-label">下載連結:</div>
+        <div class="result-link" id="downloadLink"></div>
+        <button class="copy-btn" id="copyBtn">複製連結</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const dropZone = document.getElementById('dropZone');
+const fileInput = document.getElementById('fileInput');
+const uploadBtn = document.getElementById('uploadBtn');
+const fileInfo = document.getElementById('fileInfo');
+const progress = document.getElementById('progress');
+const progressFill = document.getElementById('progressFill');
+const status = document.getElementById('status');
+const error = document.getElementById('error');
+const result = document.getElementById('result');
+const downloadLink = document.getElementById('downloadLink');
+const copyBtn = document.getElementById('copyBtn');
+
+let selectedFile = null;
+
+dropZone.addEventListener('click', () => fileInput.click());
+dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
+dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+dropZone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dropZone.classList.remove('dragover');
+  if (e.dataTransfer.files.length) {
+    selectedFile = e.dataTransfer.files[0];
+    showFileInfo();
+  }
+});
+fileInput.addEventListener('change', (e) => {
+  if (e.target.files.length) {
+    selectedFile = e.target.files[0];
+    showFileInfo();
+  }
+});
+
+function showFileInfo() {
+  const size = (selectedFile.size / 1024 / 1024).toFixed(2);
+  fileInfo.textContent = `已選擇: ${selectedFile.name} (${size} MB)`;
+  fileInfo.style.display = 'block';
+  uploadBtn.disabled = false;
+  error.style.display = 'none';
+  result.style.display = 'none';
+}
+
+uploadBtn.addEventListener('click', async () => {
+  if (!selectedFile) return;
+  uploadBtn.disabled = true;
+  progress.style.display = 'block';
+  progressFill.style.width = '0%';
+  status.textContent = '上傳中...';
+  error.style.display = 'none';
+  result.style.display = 'none';
+
+  const formData = new FormData();
+  formData.append('data', selectedFile);
+
+  try {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', 'https://n8n.tedton.hk/webhook/hermes-file-upload', true);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) {
+        const pct = Math.round((e.loaded / e.total) * 100);
+        progressFill.style.width = pct + '%';
+        status.textContent = `上傳中... ${pct}%`;
+      }
+    };
+    xhr.onload = () => {
+      if (xhr.status === 200) {
+        const resp = JSON.parse(xhr.responseText);
+        progressFill.style.width = '100%';
+        status.textContent = '上傳完成!';
+        downloadLink.innerHTML = `<a href="${resp.download_url}" target="_blank">${resp.download_url}</a>`;
+        result.style.display = 'block';
+      } else {
+        throw new Error('Upload failed: ' + xhr.statusText);
+      }
+      uploadBtn.disabled = false;
+    };
+    xhr.onerror = () => {
+      error.textContent = '上傳失敗，請重試';
+      error.style.display = 'block';
+      uploadBtn.disabled = false;
+    };
+    xhr.send(formData);
+  } catch (e) {
+    error.textContent = '上傳失敗: ' + e.message;
+    error.style.display = 'block';
+    uploadBtn.disabled = false;
+  }
+});
+
+copyBtn.addEventListener('click', () => {
+  const link = downloadLink.querySelector('a').href;
+  navigator.clipboard.writeText(link).then(() => {
+    copyBtn.textContent = '已複製!';
+    setTimeout(() => copyBtn.textContent = '複製連結', 2000);
+  });
+});
+</script>
+</body>
+</html>
