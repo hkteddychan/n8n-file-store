@@ -46,12 +46,13 @@
       <div class="icon">📁</div>
       <p>點擊選擇檔案，或拖放檔案到此處</p>
     </div>
-    <input type="file" id="fileInput">
+    <!-- accept 只係檔案選擇器提示，真正驗證喺下面 validateFile()，伺服器端必須再驗證 -->
+    <input type="file" id="fileInput" accept=".png,.jpg,.jpeg,.gif,.webp,.avif,.bmp,.pdf,.txt,.md,.csv,.json,.log,.rtf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.zip,.7z,.rar,.tar,.gz,.mp3,.wav,.m4a,.ogg,.mp4,.mov,.webm">
     
     <div class="file-info" id="fileInfo"></div>
     
     <button class="btn" id="uploadBtn" disabled>上傳</button>
-    <p class="max-size">最大檔案大小: 2GB</p>
+    <p class="max-size">最大檔案大小: 100MB（GitHub 單檔上限）；只接受圖片、PDF、文件、壓縮檔及影音等常見類型。以上係瀏覽器預檢，伺服器端必須再驗證大小及類型，唔可以只靠客戶端。</p>
     
     <div class="progress" id="progress">
       <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
@@ -85,35 +86,127 @@ const copyBtn = document.getElementById('copyBtn');
 
 let selectedFile = null;
 
+// 客戶端預檢（UX 用，唔係安全邊界）：任何人都可以繞過呢頁直接 POST 去
+// webhook，所以 n8n workflow / 伺服器端必須再驗證大小、類型同內容，
+// 唔可以只靠呢度嘅檢查。
+// 上限對齊現實：上載物最終入 GitHub，GitHub 單檔上限 100MB，
+// 舊版宣稱嘅上限遠超呢個數，根本入唔到 git。
+const MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024;
+const UPLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+
+// 允許嘅副檔名 -> 瀏覽器可能報嘅 MIME（空字串代表瀏覽器唔知，
+// 只靠副檔名判斷）。刻意唔包可執行檔同 active content
+//（exe/html/js/svg 等），避免公開託管惡意/釣魚內容。
+const ALLOWED_TYPES = {
+  png: ['image/png'], jpg: ['image/jpeg'], jpeg: ['image/jpeg'],
+  gif: ['image/gif'], webp: ['image/webp'], avif: ['image/avif'],
+  bmp: ['image/bmp', 'image/x-ms-bmp'],
+  pdf: ['application/pdf'],
+  txt: ['text/plain'], md: ['text/markdown', 'text/plain'],
+  csv: ['text/csv', 'application/vnd.ms-excel'],
+  json: ['application/json'], log: ['text/plain'],
+  rtf: ['application/rtf', 'text/rtf'],
+  doc: ['application/msword'],
+  docx: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+  xls: ['application/vnd.ms-excel'],
+  xlsx: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+  ppt: ['application/vnd.ms-powerpoint'],
+  pptx: ['application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+  odt: ['application/vnd.oasis.opendocument.text'],
+  ods: ['application/vnd.oasis.opendocument.spreadsheet'],
+  odp: ['application/vnd.oasis.opendocument.presentation'],
+  zip: ['application/zip', 'application/x-zip-compressed'],
+  '7z': ['application/x-7z-compressed'],
+  rar: ['application/vnd.rar', 'application/x-rar-compressed'],
+  tar: ['application/x-tar'], gz: ['application/gzip', 'application/x-gzip'],
+  mp3: ['audio/mpeg'], wav: ['audio/wav', 'audio/x-wav'],
+  m4a: ['audio/mp4', 'audio/x-m4a'], ogg: ['audio/ogg', 'video/ogg'],
+  mp4: ['video/mp4'], mov: ['video/quicktime'], webm: ['video/webm'],
+};
+
+// 回傳錯誤訊息字串；合格回傳 null。
+function validateFile(file) {
+  if (!file || !file.name) return '未選擇檔案';
+  if (!file.size) return '檔案係空嘅（0 byte），唔可以上傳';
+  if (file.size > MAX_FILE_SIZE_BYTES) {
+    const sizeMb = (file.size / 1024 / 1024).toFixed(2);
+    return `檔案太大：${sizeMb} MB，超過上限 100MB（GitHub 單檔上限）`;
+  }
+  const dot = file.name.lastIndexOf('.');
+  const ext = dot > 0 ? file.name.slice(dot + 1).toLowerCase() : '';
+  const allowedMimes = ALLOWED_TYPES[ext];
+  if (!allowedMimes) {
+    return `唔支援呢種檔案類型（.${ext || '無副檔名'}）；只接受圖片、PDF、文件、壓縮檔及影音等常見類型`;
+  }
+  // 瀏覽器有報 MIME 時要同副檔名吻合，防改名偽裝（例如 html 改名 png）。
+  if (file.type && !allowedMimes.includes(file.type)) {
+    return `檔案類型同副檔名唔吻合（${file.type} vs .${ext}），唔可以上傳`;
+  }
+  return null;
+}
+
+function showError(message) {
+  error.textContent = message;
+  error.style.display = 'block';
+}
+
+// 所有失敗路徑共用：顯示錯誤、收起進度、還原按鈕（有合格檔案先俾重試）。
+function finishWithError(message) {
+  showError(message);
+  progress.style.display = 'none';
+  status.textContent = '上傳失敗';
+  uploadBtn.disabled = !selectedFile;
+}
+
+function handleFiles(files) {
+  if (!files || !files.length) return;
+  const file = files[0];
+  const problem = validateFile(file);
+  result.style.display = 'none';
+  if (problem) {
+    // 清走舊選擇，唔好俾用戶㩒上傳掣上傳返之前嗰個檔案。
+    selectedFile = null;
+    uploadBtn.disabled = true;
+    fileInfo.style.display = 'none';
+    showError(problem);
+    return;
+  }
+  selectedFile = file;
+  const size = (file.size / 1024 / 1024).toFixed(2);
+  let info = `已選擇: ${file.name} (${size} MB)`;
+  if (files.length > 1) {
+    info += `；偵測到 ${files.length} 個檔案，只會上傳第一個，其餘 ${files.length - 1} 個會被忽略`;
+  }
+  fileInfo.textContent = info;
+  fileInfo.style.display = 'block';
+  uploadBtn.disabled = false;
+  error.style.display = 'none';
+}
+
 dropZone.addEventListener('click', () => fileInput.click());
 dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
 dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
 dropZone.addEventListener('drop', (e) => {
   e.preventDefault();
   dropZone.classList.remove('dragover');
-  if (e.dataTransfer.files.length) {
-    selectedFile = e.dataTransfer.files[0];
-    showFileInfo();
-  }
+  handleFiles(e.dataTransfer.files);
 });
 fileInput.addEventListener('change', (e) => {
-  if (e.target.files.length) {
-    selectedFile = e.target.files[0];
-    showFileInfo();
-  }
+  handleFiles(e.target.files);
+  // 清空 value，令用戶可以重新揀返同一個檔案（例如修正後重試）。
+  e.target.value = '';
 });
 
-function showFileInfo() {
-  const size = (selectedFile.size / 1024 / 1024).toFixed(2);
-  fileInfo.textContent = `已選擇: ${selectedFile.name} (${size} MB)`;
-  fileInfo.style.display = 'block';
-  uploadBtn.disabled = false;
-  error.style.display = 'none';
-  result.style.display = 'none';
-}
-
-uploadBtn.addEventListener('click', async () => {
+uploadBtn.addEventListener('click', () => {
   if (!selectedFile) return;
+  // 上傳前再驗一次，防選擇之後檔案狀態改變。
+  const problem = validateFile(selectedFile);
+  if (problem) {
+    selectedFile = null;
+    uploadBtn.disabled = true;
+    showError(problem);
+    return;
+  }
   uploadBtn.disabled = true;
   progress.style.display = 'block';
   progressFill.style.width = '0%';
@@ -124,9 +217,13 @@ uploadBtn.addEventListener('click', async () => {
   const formData = new FormData();
   formData.append('data', selectedFile);
 
+  // 注意：XHR 回調係非同步，喺 onload 入面 throw 唔會被外層 try/catch
+  // 捉到（舊版 bug：非 200 / 非 JSON 時 UI 卡喺「上傳中」、按鈕唔還原）。
+  // 所有回調都要自己處理錯誤並還原 UI，唔可以 throw。
   try {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', 'https://n8n.tedton.hk/webhook/hermes-file-upload', true);
+    xhr.timeout = UPLOAD_TIMEOUT_MS;
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) {
         const pct = Math.round((e.loaded / e.total) * 100);
@@ -135,27 +232,39 @@ uploadBtn.addEventListener('click', async () => {
       }
     };
     xhr.onload = () => {
-      if (xhr.status === 200) {
-        const resp = JSON.parse(xhr.responseText);
-        progressFill.style.width = '100%';
-        status.textContent = '上傳完成!';
-        downloadLink.innerHTML = `<a href="${resp.download_url}" target="_blank">${resp.download_url}</a>`;
-        result.style.display = 'block';
-      } else {
-        throw new Error('Upload failed: ' + xhr.statusText);
+      if (xhr.status < 200 || xhr.status >= 300) {
+        finishWithError(`上傳失敗：伺服器回應 HTTP ${xhr.status}${xhr.statusText ? ' ' + xhr.statusText : ''}，請重試`);
+        return;
       }
+      let resp;
+      try {
+        resp = JSON.parse(xhr.responseText);
+      } catch (e) {
+        finishWithError('上傳失敗：伺服器回應唔係有效 JSON，無法取得下載連結，請重試');
+        return;
+      }
+      if (!resp || typeof resp.download_url !== 'string' || !resp.download_url) {
+        finishWithError('上傳失敗：伺服器回應缺少下載連結，請重試');
+        return;
+      }
+      progressFill.style.width = '100%';
+      status.textContent = '上傳完成!';
+      downloadLink.innerHTML = `<a href="${resp.download_url}" target="_blank">${resp.download_url}</a>`;
+      result.style.display = 'block';
       uploadBtn.disabled = false;
     };
     xhr.onerror = () => {
-      error.textContent = '上傳失敗，請重試';
-      error.style.display = 'block';
-      uploadBtn.disabled = false;
+      finishWithError('上傳失敗：網絡錯誤，請檢查連線後重試');
+    };
+    xhr.ontimeout = () => {
+      finishWithError(`上傳失敗：逾時（超過 ${UPLOAD_TIMEOUT_MS / 60000} 分鐘），請檢查連線後重試`);
+    };
+    xhr.onabort = () => {
+      finishWithError('上傳已取消');
     };
     xhr.send(formData);
   } catch (e) {
-    error.textContent = '上傳失敗: ' + e.message;
-    error.style.display = 'block';
-    uploadBtn.disabled = false;
+    finishWithError('上傳失敗: ' + e.message);
   }
 });
 
