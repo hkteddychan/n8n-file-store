@@ -3,6 +3,11 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- CSP: hash-based, no unsafe-inline. If you edit the inline style/script
+     below, regenerate the sha256 hashes or the page will not run.
+     tests/test_upload_xss.py verifies the hashes match. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Ixp5dB8CgcVQQ/DwMkUyjVzufn2bAqTzrMqqUmGzB2g='; style-src 'sha256-7IfC9RQU4vqdfEVYqh7Y7OO8qzH4SqZDycSFrACQ5Zc='; connect-src https://n8n.tedton.hk; img-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
 <title>檔案上傳器 - Hermes File Upload</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -103,6 +108,45 @@ fileInput.addEventListener('change', (e) => {
   }
 });
 
+// download_url comes from the server and must never be treated as HTML.
+// Only https URLs on allowlisted hosts are turned into a link; anything
+// else (javascript:, data:, http:, look-alike hosts, embedded credentials,
+// quote-breakout payloads) is rejected and shown as an error instead.
+const ALLOWED_DOWNLOAD_HOSTS = new Set([
+  'github.com',
+  'raw.githubusercontent.com',
+  'hkteddychan.github.io',
+]);
+
+function validatedDownloadUrl(value) {
+  if (typeof value !== 'string' || !value) return null;
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:') return null;
+  if (url.username || url.password) return null;
+  const host = url.hostname.toLowerCase();
+  const allowed = ALLOWED_DOWNLOAD_HOSTS.has(host)
+    || host === 'tedton.hk'
+    || host.endsWith('.tedton.hk');
+  return allowed ? url : null;
+}
+
+function renderDownloadLink(value) {
+  const safeUrl = validatedDownloadUrl(value);
+  if (!safeUrl) return false;
+  const link = document.createElement('a');
+  link.href = safeUrl.href;
+  link.textContent = safeUrl.href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  downloadLink.replaceChildren(link);
+  return true;
+}
+
 function showFileInfo() {
   const size = (selectedFile.size / 1024 / 1024).toFixed(2);
   fileInfo.textContent = `已選擇: ${selectedFile.name} (${size} MB)`;
@@ -139,8 +183,13 @@ uploadBtn.addEventListener('click', async () => {
         const resp = JSON.parse(xhr.responseText);
         progressFill.style.width = '100%';
         status.textContent = '上傳完成!';
-        downloadLink.innerHTML = `<a href="${resp.download_url}" target="_blank">${resp.download_url}</a>`;
-        result.style.display = 'block';
+        if (renderDownloadLink(resp.download_url)) {
+          result.style.display = 'block';
+        } else {
+          status.textContent = '上傳完成，但下載連結未通過安全驗證';
+          error.textContent = '伺服器回傳嘅下載連結唔可信，已攔截顯示。請聯絡管理員核對 workflow 回傳格式。';
+          error.style.display = 'block';
+        }
       } else {
         throw new Error('Upload failed: ' + xhr.statusText);
       }
@@ -160,7 +209,9 @@ uploadBtn.addEventListener('click', async () => {
 });
 
 copyBtn.addEventListener('click', () => {
-  const link = downloadLink.querySelector('a').href;
+  const anchor = downloadLink.querySelector('a');
+  if (!anchor) return;
+  const link = anchor.href;
   navigator.clipboard.writeText(link).then(() => {
     copyBtn.textContent = '已複製!';
     setTimeout(() => copyBtn.textContent = '複製連結', 2000);
