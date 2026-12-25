@@ -1,0 +1,31 @@
+name: CI
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+
+# Read-only: this workflow only checks, it never writes back to the repo.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Secret scan and HTML checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # actions/checkout v4, pinned to a full commit SHA (verified 2026-12-22).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          # Full history so the secret scan covers past commits, not just HEAD.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Same command developers run locally; stdlib only, nothing to install.
+      - name: Run CI checks
+        run: python3 scripts/ci_check.py
